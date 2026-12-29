@@ -155,6 +155,12 @@
           <input type="text" id="offsetInput" value="0" />
         </div>
       </div>
+      <div style="margin-top:10px;">
+        <label for="modelSelect">Gemini Model</label>
+        <select id="modelSelect"></select>
+        <button class="btn small" id="testModelsBtn" style="margin-top:8px;">ရတဲ့ Model စစ်မယ်</button>
+        <div class="status" id="modelStatus" style="white-space:pre-line;"></div>
+      </div>
       <div class="controls">
         <button class="btn primary small" id="saveSettingsBtn">Save Settings</button>
         <span class="status" id="settingsStatus">Saved locally in browser.</span>
@@ -577,33 +583,68 @@ ${$('enSrtInput').value}`;
       $('srtStatus').textContent = 'Copied AI translation prompt.';
     };
 
+    const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.1-flash-lite'];
+    MODELS.forEach(m => $('modelSelect').appendChild(Object.assign(document.createElement('option'), { value: m, textContent: m })));
+    $('modelSelect').value = localStorage.getItem('sora_gemini_model') || MODELS[0];
+    $('modelSelect').onchange = () => localStorage.setItem('sora_gemini_model', $('modelSelect').value);
+
+    const getKey = () => $('apiKeyInput').value.trim() || localStorage.getItem('sora_gemini_key') || '';
+
+    async function askGemini(model, key, text) {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text }] }] })
+      });
+      const data = await res.json();
+      const out = (data?.candidates?.[0]?.content?.parts || []).map(p => p.thought ? '' : p.text || '').join('');
+      if (!res.ok || !out) throw new Error(`${res.status}: ${data?.error?.message || 'No result'}`);
+      return out;
+    }
+
+    $('testModelsBtn').onclick = async () => {
+      const key = getKey();
+      if (!key) { $('modelStatus').textContent = 'API key အရင်ထည့်ပါ။'; return; }
+      $('testModelsBtn').disabled = true;
+      const lines = [];
+      for (const m of MODELS) {
+        $('modelStatus').textContent = [...lines, `⏳ ${m}`].join('\n');
+        try { await askGemini(m, key, 'Say OK'); lines.push(`✅ ${m}`); }
+        catch (err) { lines.push(`❌ ${m} (${err.message.slice(0, 60)})`); }
+      }
+      $('modelStatus').textContent = lines.join('\n');
+      $('testModelsBtn').disabled = false;
+    };
+
     $('autoTranslateBtn').onclick = async () => {
-      const key = $('apiKeyInput').value.trim() || localStorage.getItem('sora_gemini_key') || '';
-      if (!key) {
-        $('srtStatus').textContent = 'Add Gemini API key in ⚙️ Settings first.';
+      const key = getKey();
+      const source = $('enSrtInput').value.trim();
+      if (!key || !source) {
+        $('srtStatus').textContent = key ? 'English SRT အရင်ထည့်ပါ။' : 'Add Gemini API key in ⚙️ Settings first.';
         $('srtStatus').className = 'status warn';
         return;
       }
-      $('srtStatus').textContent = 'Translating...';
-      try {
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(key)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: `Translate this SRT into natural Burmese preserving exact indices and timestamps:
-
-${$('enSrtInput').value}` }] }]
-          })
-        });
-        const data = await res.json();
-        const out = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        if (!res.ok || !out) throw new Error(data?.error?.message || 'No result (' + res.status + ')');
-        $('mySrtInput').value = out.replace(/^```(?:srt)?\n?|```$/g, '').trim();
-        applySubtitles();
-      } catch (err) {
-        $('srtStatus').textContent = `Translation error: ${err.message}`;
+      const first = $('modelSelect').value || MODELS[0];
+      let lastError = '';
+      $('autoTranslateBtn').disabled = true;
+      // Selected model first, then the others if it fails.
+      for (const m of [first, ...MODELS.filter(x => x !== first)]) {
+        $('srtStatus').textContent = `Translating... (${m})`;
+        $('srtStatus').className = 'status';
+        try {
+          const out = await askGemini(m, key, `Translate this SRT into natural Burmese preserving exact indices and timestamps. Return only the SRT:\n\n${source}`);
+          $('mySrtInput').value = out.replace(/```(?:srt)?/g, '').trim();
+          applySubtitles();
+          $('srtStatus').textContent += ` · ${m}`;
+          lastError = '';
+          break;
+        } catch (err) { lastError = err.message; }
+      }
+      if (lastError) {
+        $('srtStatus').textContent = `Translation error: ${lastError}`;
         $('srtStatus').className = 'status warn';
       }
+      $('autoTranslateBtn').disabled = false;
     };
 
     document.querySelectorAll('.tab').forEach(tab => {
